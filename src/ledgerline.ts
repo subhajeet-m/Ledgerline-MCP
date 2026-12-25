@@ -6,10 +6,32 @@ const TIMEOUT_MS = 10_000;
 // The message is safe to show to the AI and the user. Any other error may hold internal details.
 export class LedgerlineError extends Error{}
 
-const balanceSchema = z.object({
-    // Kept as text: money must not pick up floating point errors
-    balance: z.string().regex(/^-?\d+(\.\d{1,2})?$/),
+// Kept as text: money must not pick up floating point errors
+const amountSchema = z.string().regex(/^-?\d+(\.\d{1,2})?$/);
+
+const balanceSchema = z.object({balance: amountSchema});
+
+const transactionsSchema = z.object({
+    transactions: z.array(z.object({
+        id: z.number(),
+        direction: z.enum(["sent", "received"]),
+        amount: amountSchema,
+        createdAt: z.iso.datetime(),
+        senderName: z.string(),
+        receiverName: z.string(),
+    })),
+    nextCursor: z.number().nullable(),
 });
+
+// The query parameters GET /api/wallet/transactions accepts
+export type TransactionFilters = {
+    direction?: "sent" | "received" | undefined;
+    counterparty?: string | undefined;
+    from?: string | undefined;
+    to?: string | undefined;
+    limit?: number | undefined;
+    cursor?: number | undefined;
+};
 
 export function createLedgerlineClient({baseUrl, token}: Config){
     async function get<T>(path: string, schema: z.ZodType<T>): Promise<T>{
@@ -32,6 +54,8 @@ export function createLedgerlineClient({baseUrl, token}: Config){
             throw new LedgerlineError("Couldn't reach Ledgerline. Check that it's running and that LEDGERLINE_URL is right.");
         }
 
+        if(res.status===400)
+            throw new LedgerlineError("Ledgerline didn't accept this request. Check the filters.");
         if(res.status===401)
             throw new LedgerlineError(`Ledgerline rejected the API token. It may be expired or revoked. Create a new one at ${baseUrl}/settings/tokens and update LEDGERLINE_API_TOKEN.`);
         if(res.status===403)
@@ -47,6 +71,14 @@ export function createLedgerlineClient({baseUrl, token}: Config){
 
     return {
         getBalance: ()=> get("/api/wallet/me", balanceSchema),
+        listTransactions: (filters: TransactionFilters)=>{
+            const query = new URLSearchParams();
+            for(const [name, value] of Object.entries(filters)){
+                if(value!==undefined)
+                    query.set(name, String(value));
+            }
+            return get(`/api/wallet/transactions?${query}`, transactionsSchema);
+        },
     };
 }
 
