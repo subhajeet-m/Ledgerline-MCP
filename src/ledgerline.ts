@@ -74,6 +74,8 @@ export type TransactionFilters = {
 
 export function createLedgerlineClient({baseUrl, token}: Config){
     const rejectedToken = `Ledgerline rejected the API token. It may be expired or revoked. Create a new one at ${baseUrl}/settings/tokens and update LEDGERLINE_API_TOKEN.`;
+    const missingRoute = "Ledgerline doesn't have this feature at this address. Trying again won't help. Check LEDGERLINE_URL and that Ledgerline is up to date.";
+    const tooManyRequests = "Too many requests to Ledgerline. Wait a minute before trying again.";
 
     async function get<T>(path: string, schema: z.ZodType<T>): Promise<T>{
         let res: Response;
@@ -100,7 +102,11 @@ export function createLedgerlineClient({baseUrl, token}: Config){
         if(res.status===401)
             throw new LedgerlineError(rejectedToken);
         if(res.status===403)
-            throw new LedgerlineError("The API token doesn't have permission to do this.");
+            throw new LedgerlineError(`The API token doesn't have permission to do this. Create a new one at ${baseUrl}/settings/tokens and update LEDGERLINE_API_TOKEN.`);
+        if(res.status===404)
+            throw new LedgerlineError(missingRoute);
+        if(res.status===429)
+            throw new LedgerlineError(tooManyRequests);
         if(!res.ok)
             throw new LedgerlineError(`Ledgerline had a problem (HTTP ${res.status}). Try again in a moment.`);
 
@@ -125,7 +131,8 @@ export function createLedgerlineClient({baseUrl, token}: Config){
                 signal: AbortSignal.timeout(TIMEOUT_MS),
             });
             status = res.status;
-            body = await res.json();
+            // An unreadable body must not hide the status: a 401 or 429 is a clear refusal without one
+            body = await res.json().catch(()=> null);
         }
         catch{
             throw unsure;
@@ -138,7 +145,7 @@ export function createLedgerlineClient({baseUrl, token}: Config){
         if([400, 404, 409, 429].includes(status)){
             const refusal = refusalSchema.safeParse(body);
             if(!refusal.success)
-                throw new LedgerlineError("Ledgerline refused this transfer request.");
+                throw new LedgerlineError(status===404? missingRoute: status===429? tooManyRequests: "Ledgerline refused this transfer request.");
             const {error, fieldErrors = {}, matches} = refusal.data;
             if(matches)
                 throw new AmbiguousRecipientError(matches);
